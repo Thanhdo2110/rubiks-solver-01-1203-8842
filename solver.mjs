@@ -1,22 +1,16 @@
-// Two-phase (Kociemba-style) Rubik's cube solver for make.fun's rubiks-cube-solver-01,
-// scored in the half-turn metric. Phase 1 orients every corner and edge and pulls the four
-// UD-slice edges back into their slice; phase 2 finishes with the ten moves
-// U U2 U' D D2 D' L2 B2 R2 F2, which cannot disturb either invariant.
+// A two-phase Rubik's cube solver for make.fun's rubiks-cube-solver-01 (half-turn metric).
+// Herbert Kociemba's two-phase method: phase 1 orients corners and edges and brings the four
+// UD-slice edges into their slice; phase 2 finishes with the ten moves U U2 U' D D2 D' L2 B2
+// R2 F2. The search budgets by node count, never by the clock, so two runs of the same input
+// answer the same bytes.
 //
-// Determinism contract: the search is bounded by an explicit node count, never by a clock,
-// so the same input always yields the same answer bytes no matter how fast the box is.
-//
-// Cubie conventions mirror the kit's checker: corner slots URF UFL ULB UBR DFR DLF DBL DRB,
-// edge slots UR UF UL UB DR DF DL DB FR FL BL BR, and a move is face * 3 + power.
-// The facelet layout and the six basic face turns are the checker's own constant data
-// (cubejs-derived, MIT, see NOTICE).
+// Cubie conventions follow the kit's checker: corners URF UFL ULB UBR DFR DLF DBL DRB, edges
+// UR UF UL UB DR DF DL DB FR FL BL BR, move numbers face * 3 + power. The facelet and
+// basic-turn tables below are the checker's own constant data (cubejs-derived, MIT, NOTICE).
 
 const FACES = 'URFDLB';
-// slot indices of the FR, FL, BL, BR edges — the UD-slice members
 const [FR, FL, BL, BR] = [8, 9, 10, 11];
 const f = (face, n) => 9 * FACES.indexOf(face) + n - 1;
-
-// For each corner/edge slot, the facelet positions its stickers occupy when home.
 const CORNER_FACELET = [
   [f('U', 9), f('R', 1), f('F', 3)], [f('U', 7), f('F', 1), f('L', 3)],
   [f('U', 1), f('L', 1), f('B', 3)], [f('U', 3), f('B', 1), f('R', 3)],
@@ -31,9 +25,8 @@ const EDGE_FACELET = [
 const CORNER_COLOR = ['URF', 'UFL', 'ULB', 'UBR', 'DFR', 'DLF', 'DBL', 'DRB'];
 const EDGE_COLOR = ['UR', 'UF', 'UL', 'UB', 'DR', 'DF', 'DL', 'DB', 'FR', 'FL', 'BL', 'BR'];
 
-// One entry per face U R F D L B. A turn sends new cp[to] = old cp[act.cp[to]] and adds
-// act.extra[to] to the orientation of the piece landing in slot `to` (corners mod 3,
-// edges mod 2). Written out slot by slot — every solver table below is built from these.
+// The six basic face turns as cubie actions: new cp[to] = old cp[act.cp[to]], and the
+// orientation the slot gains (co for corners mod 3, eo for edges mod 2).
 const BASIC = [
   { cp: [3, 0, 1, 2, 4, 5, 6, 7], co: [0, 0, 0, 0, 0, 0, 0, 0], ep: [3, 0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11], eo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
   { cp: [4, 1, 2, 0, 7, 5, 6, 3], co: [2, 0, 0, 1, 1, 0, 0, 2], ep: [8, 1, 2, 3, 11, 5, 6, 7, 4, 9, 10, 0], eo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
@@ -45,7 +38,6 @@ const BASIC = [
 
 export const moveName = (m) => FACES[(m / 3) | 0] + ['', '2', "'"][m % 3];
 
-/** "R U2 F'" style text → move numbers, or null when any token is not a move. */
 export function parseMoves(text) {
   const out = [];
   for (const tok of String(text).split(/\s+/)) {
@@ -57,7 +49,6 @@ export function parseMoves(text) {
   return out;
 }
 
-/** A 54-letter facelet string → cubie state, or null when it names no legal cube. */
 export function fromFacelets(s) {
   if (typeof s !== 'string' || !/^[URFDLB]{54}$/.test(s)) return null;
   for (let i = 0; i < 6; i++) if (s[9 * i + 4] !== FACES[i]) return null;
@@ -65,7 +56,6 @@ export function fromFacelets(s) {
   const ep = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], eo = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
   const seenC = new Set();
   for (let i = 0; i < 8; i++) {
-    // the U/D-coloured sticker tells how the piece is twisted in its slot
     let ori = 0;
     while (ori < 3 && s[CORNER_FACELET[i][ori]] !== 'U' && s[CORNER_FACELET[i][ori]] !== 'D') ori++;
     if (ori === 3) return null;
@@ -89,7 +79,7 @@ export function fromFacelets(s) {
   return { cp, co, ep, eo };
 }
 
-/** Replays move numbers on a cubie state (the caller's arrays are copied, not mutated). */
+/** Replays move numbers on a cubie state (arrays copied from the caller's). */
 export function applyMoves(st, moves) {
   const cp = st.cp.slice(), co = st.co.slice(), ep = st.ep.slice(), eo = st.eo.slice();
   for (const m of moves) {
@@ -104,11 +94,8 @@ export function applyMoves(st, moves) {
   return { cp, co, ep, eo };
 }
 
-// ---------------------------------------------------------------------------
-// The 18 move actions. A power-k turn is the basic turn applied k + 1 times; composition
-// follows the chain rule for "to"-indexed tables: new src = a.cp[b.cp[to]], and the
-// orientations accumulate along the chain (mod 3 for corners, mod 2 for edges).
-// ---------------------------------------------------------------------------
+// The corner action and the edge action of each of the 18 moves, built by composing the
+// basic turns (a power-k turn is the basic turn applied k + 1 times).
 const C_ACT = [], E_ACT = [];
 {
   const compose = (a, b) => {
@@ -134,12 +121,12 @@ const C_ACT = [], E_ACT = [];
 
 // ---------------------------------------------------------------------------
 // Coordinates
-//   twist  0..2186   corner orientation: co[0..6] in base 3 (co[7] follows mod 3)
-//   flip   0..2047   edge orientation:   eo[0..10] in base 2 (eo[11] follows mod 2)
-//   slice  0..494    which four positions hold the UD-slice edges
-//   cperm  0..40319  the corner permutation (phase 2)
-//   eperm  0..40319  the order of the eight UD edges in positions 0..7 (phase 2)
-//   saperm 0..23     the order of the four slice edges in positions 8..11 (phase 2)
+//   twist 0..2186   corner orientation, co[0..6] in base 3 (co[7] follows mod 3)
+//   flip  0..2047   edge orientation, eo[0..10] in base 2 (eo[11] follows mod 2)
+//   slice 0..494    the four positions holding the UD-slice edges FR FL BL BR
+//   cperm 0..40319  the corner permutation (phase 2)
+//   eperm 0..40319  the permutation of the eight UD edges in positions 0..7 (phase 2)
+//   saperm 0..23    the order of the four slice edges in positions 8..11 (phase 2)
 // ---------------------------------------------------------------------------
 
 const N_TWIST = 2187, N_FLIP = 2048, N_SLICE = 495, N_SAPERM = 24;
@@ -147,13 +134,12 @@ const fact = [1, 1, 2, 6, 24, 120, 720, 5040, 40320];
 const pow3 = [1, 3, 9, 27, 81, 243, 729];
 const pow2 = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024];
 
-// Masks of the 495 ways to place four slice edges among twelve slots. The solved cube's
-// mask (positions 8..11) is rotated to coordinate 0 so BFS goal == coordinate 0.
 const SLICE_MASK = new Int16Array(4096).fill(-1);
 const SLICE_LIST = [];
 {
   const all = [];
   for (let a = 0; a < 12; a++) for (let b = a + 1; b < 12; b++) for (let c = b + 1; c < 12; c++) for (let d = c + 1; d < 12; d++) all.push((1 << a) | (1 << b) | (1 << c) | (1 << d));
+  // the solved cube's slice edges sit in positions 8..11; that mask is coordinate 0
   const goal = (1 << 8) | (1 << 9) | (1 << 10) | (1 << 11);
   const at = all.indexOf(goal);
   for (let i = 0; i < all.length; i++) {
@@ -163,7 +149,6 @@ const SLICE_LIST = [];
   }
 }
 
-/** Lehmer-code ranking of a permutation of 0..n-1. */
 function encodePerm(p, n) {
   let v = 0;
   for (let i = 0; i < n - 1; i++) {
@@ -173,8 +158,6 @@ function encodePerm(p, n) {
   }
   return v;
 }
-
-/** The inverse of encodePerm, written into `out`. */
 function decodePerm(v, n, out) {
   const rest = [];
   for (let i = 0; i < n; i++) rest.push(i);
@@ -187,7 +170,7 @@ function decodePerm(v, n, out) {
   return out;
 }
 
-/** All five coordinates of a cubie state. */
+/** The phase-1 and phase-2 coordinates of a cubie state. */
 export function coordsOf(st) {
   let twist = 0;
   for (let i = 0; i < 7; i++) twist += st.co[i] * pow3[i];
@@ -202,11 +185,10 @@ export function coordsOf(st) {
 }
 
 // ---------------------------------------------------------------------------
-// Move tables: for every move m and coordinate value v, the value after applying m.
+// Move tables: for every move m, the next coordinate value.
 // ---------------------------------------------------------------------------
 
-// The ten phase-2 moves, in the order the phase-2 search tries them: U U2 U' D D2 D' L2 B2 R2 F2.
-const P2_MOVES = [0, 1, 2, 9, 10, 11, 13, 16, 4, 7];
+const P2_MOVES = [0, 1, 2, 9, 10, 11, 13, 16, 4, 7]; // U U2 U' D D2 D' L2 B2 R2 F2
 const N_P2 = P2_MOVES.length;
 let TWIST_MV, FLIP_MV, SLICE_MV, CPERM_MV, EPERM_MV, SAPERM_MV;
 
@@ -264,7 +246,6 @@ export function initTables() {
   SAPERM_MV = permMoveTable(4, (m, to) => E_ACT[m].cp[to + 8] - 8);
 }
 
-/** For every permutation value and phase-2 move, the value after the move. */
 function permMoveTable(n, srcOf) {
   const size = fact[n];
   const t = new Int32Array(size * N_P2);
@@ -281,9 +262,7 @@ function permMoveTable(n, srcOf) {
 }
 
 // ---------------------------------------------------------------------------
-// Pruning tables. Each is the *exact* distance from a joint coordinate to its goal,
-// computed by BFS outward from the goal — a perfect heuristic, so a node that cannot
-// reach the goal within the remaining depth is pruned with certainty, never by guesswork.
+// Pruning tables: the exact distance to the goal of a joint coordinate, BFS from the goal.
 // ---------------------------------------------------------------------------
 
 let PRUNE_TS, PRUNE_FS, PRUNE_CS, PRUNE_ES;
@@ -387,7 +366,7 @@ export class Solver {
     return this.best;
   }
 
-  /** IDA* over phase 1: `left` moves left, no move of the last face. */
+  /** IDA* over phase 1: depth `left` left, no move of the last face. */
   search1(left, d1, lastFace, nm, maxLen2) {
     if (this.nodes >= this.budget) throw new BudgetExhausted();
     this.nodes++;
@@ -429,6 +408,16 @@ export class Solver {
     this.p2nodes = 0;
     for (let d2 = 0; d2 <= maxLen2; d2++) {
       if (this.search2(c2.cperm, c2.eperm, c2.saperm, d2, d2, -1, nm)) {
+        if (process.env.RUBIKS_DEBUG) {
+          // verify the phase-2 path by walking the tables from the start coords
+          let cpW = c2.cperm, epW = c2.eperm, saW = c2.saperm;
+          for (let k = 0; k < d2; k++) {
+            const mi = P2_MOVES.indexOf(this.p2moves[k]);
+            if (mi < 0) console.error('P2 PATH BAD MOVE', this.p2moves[k]);
+            cpW = CPERM_MV[cpW * N_P2 + mi]; epW = EPERM_MV[epW * N_P2 + mi]; saW = SAPERM_MV[saW * N_P2 + mi];
+          }
+          console.error('p2 verify: d1=' + d1 + ' d2=' + d2 + ' end=' + cpW + ',' + epW + ',' + saW + ' start=' + c2.cperm + ',' + c2.eperm + ',' + c2.saperm);
+        }
         const total = d1 + d2;
         if (total < this.bestLen) {
           this.bestLen = total;

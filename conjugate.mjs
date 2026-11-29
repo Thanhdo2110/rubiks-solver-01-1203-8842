@@ -1,16 +1,11 @@
 // Whole-cube rotations as facelet permutations, for conjugating a cube before the search.
-//
-// A proper rotation g moves every sticker to a new slot; solving the rotated cube with
-// faces relabelled by g gives a solution of the original, move by move (face g(F), same
-// power). Sixteen of the 24 rotations keep the UD-slice edge set a set — the four turns
-// about the UD axis times the three half turns about x, y and z — so the two-phase scheme
-// stays valid on every conjugate this module produces.
+// A proper rotation g maps a state's stickers to stickers; a solution of the rotated state
+// maps back move by move (face g(F), same power). Sixteen rotations keep the UD-slice edge
+// set a set, so the two-phase scheme stays valid on every conjugate.
 
 const FACES = 'URFDLB';
 
-// (position, outward normal) of each of the 54 facelet slots, read off the checker's net.
-// U and D run left-to-right then top-to-bottom in the cube's frame; the four side faces
-// unwind around it in the URFDLB order.
+// (position, outward normal) of each facelet slot, from the checker's net.
 function slots() {
   const out = [];
   for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) out.push({ p: [c - 1, 1, r - 1], n: [0, 1, 0] });   // U
@@ -25,18 +20,21 @@ const SLOT = slots();
 const key = (p, n) => p.join(',') + '|' + n.join(',');
 const SLOT_AT = new Map(SLOT.map((s, i) => [key(s.p, s.n), i]));
 
-// The 16 rotation matrices: R_y^k composed with each of the four half-turn cosets
-// {I, Rx2, Rz2, Rx2Rz2}, k = 0..3. Identity is the first one.
+// The 16 proper rotations that keep the UD-slice edge set a set: the four turns about the
+// UD axis, times the three half turns about the x, y and z axes (identity among them).
 function rotMats() {
   const mats = [];
   const mul = (a, b) => a.map((row) => row.map((_, j) => row.reduce((s, v, k) => s + v * b[k][j], 0)));
+  const I = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
   const Ry = (k) => { // 90k about +y
     let m = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
     for (let i = 0; i < k; i++) m = mul(m, [[0, 0, 1], [0, 1, 0], [-1, 0, 0]]);
     return m;
   };
-  const Mx2 = mul([[1, 0, 0], [0, 0, -1], [0, 1, 0]], [[1, 0, 0], [0, 0, -1], [0, 1, 0]]); // 180 about x
-  const Mz2 = [[-1, 0, 0], [0, -1, 0], [0, 0, 1]];                                        // 180 about z
+  const Rx = [[1, 0, 0], [0, 0, -1], [0, 1, 0], [0, 0, 0]]; // placeholder, built below
+  const Mx = [[1, 0, 0], [0, 0, -1], [0, 1, 0]];            // 90 about +x
+  const Mx2 = mul(Mx, Mx);                                   // 180 about x
+  const Mz2 = [[-1, 0, 0], [0, -1, 0], [0, 0, 1]];           // 180 about z
   for (let k = 0; k < 4; k++) {
     const ry = Ry(k);
     mats.push(ry);
@@ -44,6 +42,7 @@ function rotMats() {
     mats.push(mul(Mz2, ry));
     mats.push(mul(mul(Mx2, Mz2), ry));
   }
+  void I; void Rx;
   return mats;
 }
 
@@ -52,14 +51,14 @@ export function faceletPerms() {
   const apply = (m, v) => m.map((row) => row.reduce((s, x, k) => s + x * v[k], 0));
   const perms = [];
   for (const m of rotMats()) {
-    // where each slot goes under the rotation
+    const perm = new Int8Array(54);
     const target = new Map();
     for (let i = 0; i < 54; i++) {
       const s = SLOT[i];
-      target.set(i, SLOT_AT.get(key(apply(m, s.p), apply(m, s.n))));
+      const np = apply(m, s.p), nn = apply(m, s.n);
+      target.set(i, SLOT_AT.get(key(np, nn)));
     }
-    // the rotated string reads rfs[target[i]] = fs[i]
-    const perm = new Int8Array(54);
+    // sticker at i moves to slot target.get(i): the rotated string reads rfs[target[i]] = fs[i]
     for (let i = 0; i < 54; i++) perm[i] = target.get(i);
     perms.push(perm);
   }
@@ -79,12 +78,13 @@ export function mapMove(invFaceMap, m) {
   return invFaceMap[face] * 3 + power;
 }
 
-/** For a rotation permutation, which face each face's stickers land on (and the inverse). */
+/** For a rotation permutation, which face does each face's sticker land on. */
 export function faceMaps(perm) {
   const fwd = new Array(6), inv = new Array(6);
   for (let fi = 0; fi < 6; fi++) {
     // the centre sticker of face fi (slot 9*fi + 4) lands on some face's centre
-    fwd[fi] = ((perm[9 * fi + 4] / 9) | 0);
+    const to = perm[9 * fi + 4];
+    fwd[fi] = (to / 9) | 0;
   }
   for (let fi = 0; fi < 6; fi++) inv[fwd[fi]] = fi;
   return { fwd, inv };
